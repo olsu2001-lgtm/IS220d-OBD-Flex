@@ -56,7 +56,7 @@ export function drawLineChart(canvas, points, options = {}) {
   values.forEach((point, index) => {
     const x = padding.left + (point.time - minTime) / Math.max(1, maxTime - minTime) * plotWidth;
     const y = padding.top + (max - point.value) / (max - min) * plotHeight;
-    if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    if (index === 0 || point.breakBefore) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
   ctx.strokeStyle = options.color || themeColor(options.colorVariable || "--accent", "#58d68d");
   ctx.lineWidth = 2;

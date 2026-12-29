@@ -38,7 +38,7 @@ export const TECHSTREAM_DATA_LIST_GAP_TARGETS = deepFreeze([
     evidence: "Techstream/GTS Data List item name confirmed; Toyota diesel service information evaluates target pressure against actual rail pressure.",
     rawTransaction: null,
     rejectedCommands: [],
-    note: "Existing 2196 is an unverified actual-rail screening candidate. It is not assumed to be Target Common Rail Pressure."
+    note: "Rail-paineen tavoite on mukana erillisessä Koeajo → Engine and ECT -tallennuksessa. Varmennus autossa on kesken. 2196 ei ole tavoitepaine."
   },
   {
     id: "target-pump-scv-current",
@@ -52,7 +52,7 @@ export const TECHSTREAM_DATA_LIST_GAP_TARGETS = deepFreeze([
     evidence: "Techstream/GTS Data List item name confirmed; Toyota diesel service information uses it with actual and target rail pressure for SCV diagnosis.",
     rawTransaction: null,
     rejectedCommands: [],
-    note: "No 2AD-FHV raw request or decoder is authorized until a matching target-vehicle Techstream/J2534 capture is reviewed."
+    note: "SCV-virran pyyntö on mukana erillisessä Koeajo → Engine and ECT -tallennuksessa. Mittauksen varmennus autossa on kesken."
   }
 ]);
 

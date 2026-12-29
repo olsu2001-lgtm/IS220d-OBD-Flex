@@ -435,6 +435,19 @@
 
     <section id="page-drive" class="page" aria-labelledby="nav-drive">
       <div class="drive-warning">Älä käytä sovellusta kädessä ajon aikana. Kiinnitä puhelin telineeseen.</div>
+      <div id="driveProfileBox" class="card hidden">
+        <label for="driveProfile">Koeajon tallennustapa</label>
+        <select id="driveProfile">
+          <option value="normal">Tavallinen koeajo</option>
+          <option value="ect">Engine and ECT · 9 arvoa</option>
+        </select>
+        <div id="ectInfo" class="hidden">
+          <p id="ectStatus" role="status" aria-live="polite">Yhdeksän arvoa samaan CSV-tiedostoon.</p>
+          <p class="hint">Techstream-muunnokset · autovarmennus kesken</p>
+          <button type="button" class="secondary full hidden" id="ectOpen">Avaa tallenne</button>
+        </div>
+      </div>
+      <div id="driveNormal">
       <div id="dpfRegenBanner" class="dpf-banner unavailable" role="status" aria-live="polite">
         <span class="dpf-dot" aria-hidden="true"></span>
         <div><span id="driveBannerLabel">DPNR / DPF -POLTON TILA</span><strong id="dpfRegenState">Ei tietoa</strong></div>
@@ -444,6 +457,7 @@
         <div class="drive-value"><span>NOPEUS</span><strong id="driveSpeed">–</strong><small>km/h</small></div>
       </div>
       <div id="driveSecondary" class="drive-secondary"></div>
+      </div>
       <div class="card recording-card">
         <div><span class="label">Tallennus</span><strong id="recordingState">Ei käynnissä</strong></div>
         <div><span class="label">Kesto</span><strong id="recordingDuration">00:00</strong></div>
@@ -451,6 +465,16 @@
       </div>
       <button id="recordButton" class="primary jumbo" type="button">Aloita tallennus</button>
       <button id="markerButton" class="marker jumbo" type="button" disabled>Merkitse tapahtuma</button>
+      <div id="ectResults" class="card hidden">
+        <div class="ect-head"><h3>Engine and ECT</h3><span id="ectCycle">Odottaa mittausta</span></div>
+        <dl id="ectFields"></dl>
+        <details>
+          <summary>Mittauksen tiedot</summary>
+          <p class="hint">IS220d · 2AD-FHV · 35360000. Tarvitset vLinkerin tai ASCII-ELM327-lukijan. Jokainen rivi sisältää yhden kierroksen peräkkäiset lukemat ja vastausajat. Viiva tarkoittaa puuttuvaa arvoa.</p>
+          <p class="hint">Paineet ovat kilopascaleina. MAP ja ahtopaineen tavoite ovat absoluuttisia paineita. SCV-arvo kertoo pyydetyn ohjausvirran.</p>
+          <p id="ectErrors" class="hint"></p>
+        </details>
+      </div>
       <label class="switch-row"><input id="keepAwake" type="checkbox" checked><span>Pidä näyttö päällä tallennuksen aikana</span></label>
     </section>
 

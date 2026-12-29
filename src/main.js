@@ -1,4 +1,6 @@
 import { APP_VERSION } from "./app-version.js";
+import "./dpnr-pressure-sensor-test.js";
+globalThis.__IS220D_DPNR_PRESSURE_SENSOR_TEST_V3__ = true;
 import { configureDpnrTestLive } from "./dpnr-test-live.js";
 import {
   NativeElmTransport,
@@ -56,6 +58,8 @@ import {
   buildQuicklynksTraceReport,
   buildQuicklynksTraceAnalysisPrompt
 } from "./btsnoop.js";
+import { ECT_MODE, ECT_FIELDS, ECT_CALIBRATION, ectChartPoints } from "./engine-ect.js";
+import { initEctPanel, updateEctPanel, renderEctSample } from "./engine-ect-ui.js";
 import { SessionStore } from "./storage.js";
 import { drawLineChart } from "./charts.js";
 import {
@@ -101,6 +105,12 @@ import { classifyConnectedVehicle, parseObdVin } from "./vehicle-detection.js";
 import { ecuSurveySnapshotFromDiagnosticRun } from "./ecu-survey-diagnostic.js";
 import { buildEcuSurveyTextReport } from "./ecu-survey-report.js";
 import { recordEcuSurveySnapshot } from "./ecu-survey-history.js";
+import {
+  buildIs220dComponentDiagnosticCoverage,
+  buildIs220dComponentDiagnosticTextReport
+} from "./is220d-component-diagnostics.js";
+import { publishIs220dComponentDiagnosticCoverageToUi } from "./component-diagnostics-publisher.js";
+import { configureTechstreamDataListResearch } from "./techstream-data-list-research.js";
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -141,6 +151,7 @@ const state = {
   histories: Object.fromEntries(PID_DEFINITIONS.map(def => [def.id, []])),
   recording: null,
   recordingTimer: null,
+  ectRun: null,
   terminalEntries: [],
   wakeLock: null,
   selectedSession: null,
@@ -295,6 +306,7 @@ function setRecordingButtonState(active) {
 }
 
 function applyVehicleProfileUi() {
+  syncRecordingProfile();
   const profile = activeVehicleProfile();
   const vehicleName = activeVehicleName();
   const description = activeVehicleDescription();
@@ -2092,6 +2104,7 @@ function renderPollHealth() {
 }
 
 async function startLive() {
+  if (state.ectRun) return toast("Lopeta Engine and ECT -tallennus ensin");
   if (state.injectorTestRunning) return toast("Viimeistele suutintesti ennen live-lukua");
   if (!requireConnection() || state.liveActive) return;
   const liveClient = state.client;
@@ -2312,10 +2325,132 @@ function updateDriveValues() {
   renderDpnrMonitor();
 }
 
-async function startRecording() {
+function syncRecordingProfile() {
+  const selector = $("#driveProfile");
+  const enabled = state.vehicleKey === VEHICLE_KEYS.IS220D;
+  if (!enabled) selector.value = "normal";
+  const selected = enabled && selector.value === "ect";
+  selector.disabled = Boolean(state.recording);
+  updateEctPanel(selected, enabled);
+  if (!state.recording) $("#recordButton").textContent = selected ? "Aloita 9 arvon tallennus" : "Aloita tallennus";
+}
+
+function startEngineEctRecording() {
+  const status = $("#ectStatus");
+  if (state.vehicleKey !== VEHICLE_KEYS.IS220D || state.quicklynks ||
+      !(state.client instanceof Elm327Client) || state.transport === fakeTransport) {
+    status.textContent = "Yhdistä IS220d-autoon vLinkerillä tai ASCII-ELM327-lukijalla.";
+    return;
+  }
+  if (state.liveActive || state.diagnosticRunning || state.connecting || state.reconnecting ||
+      state.injectorTestRunning || state.injectorTestRestoring || powerRunActive()) {
+    status.textContent = "Pysäytä live-luku ja muut mittaukset ennen tallennusta.";
+    return;
+  }
+
+  const client = state.client;
+  const startedAt = Date.now();
+  const session = {
+    id: "ect-" + startedAt, mode: ECT_MODE, schemaVersion: 6, appVersion: APP_VERSION,
+    vehicle: activeVehicleName(), vehicleKey: state.vehicleKey, calibrationId: ECT_CALIBRATION,
+    vehicleProfileVersion: activeVehicleProfile()?.profileVersion, adapter: client.adapterIdentity,
+    protocol: client.protocolIdentity, startedAt, endedAt: null, samples: [], markers: [], note: ""
+  };
+  const run = { stopping: false, lastSave: 0 };
+  state.recording = session;
+  state.ectRun = run;
+  setRecordingButtonState(true);
+  syncRecordingProfile();
+  $("#dpnrRecordButton").disabled = true;
+  $("#markerButton").disabled = true;
+  $("#ectOpen").classList.add("hidden");
+  $("#ectOpen").onclick = null;
+  $("#recordingState").textContent = "Yhdistetään";
+  status.textContent = "Varmistetaan moottorinohjaimen kalibrointi…";
+  renderEctSample(null);
+  updateRecordingStatus();
+  state.recordingTimer = setInterval(updateRecordingStatus, 1000);
+
+  run.done = (async () => {
+    let error = "";
+    try {
+      await setKeepAwake($("#keepAwake").checked);
+      await client.recordEngineEct({
+        stopped: () => run.stopping,
+        aborted: () => run.aborted || state.client !== client || !state.connected,
+        onReady: () => {
+          if (run.stopping) return;
+          $("#markerButton").disabled = false;
+          $("#recordingState").textContent = "Käynnissä";
+          status.textContent = "Luetaan ensimmäistä kierrosta…";
+        },
+        onSample: async sample => {
+          session.samples.push(sample);
+          renderEctSample(sample);
+          updateRecordingStatus();
+          // Checkpoint on the first cycle, then by time rather than frame
+          // count: an IndexedDB put serializes the whole session.
+          if (Date.now() - run.lastSave >= 15000) {
+            await SessionStore.save(session);
+            run.lastSave = Date.now();
+          }
+        }
+      });
+    } catch (e) {
+      error = e.message || String(e);
+      session.recordingError = error;
+      if (isConnectionLossError(e) || /ei Bluetooth-yhteyttä|closed|disconnect/i.test(error)) {
+        state.ecuConnected = false;
+        setConnectionStatus("error", "Yhteys katkesi");
+      }
+    } finally {
+      clearInterval(state.recordingTimer);
+      state.recordingTimer = null;
+      session.endedAt = Date.now();
+      $("#markerButton").disabled = true;
+      let saved = false;
+      if (session.samples.length) {
+        try {
+          await SessionStore.save(session);
+          saved = true;
+        } catch (e) { error = "Tallennus puhelimen muistiin epäonnistui. " + e.message; }
+      }
+      await setKeepAwake(false);
+      state.recording = null;
+      state.ectRun = null;
+      $("#dpnrRecordButton").disabled = false;
+      $("#recordButton").disabled = false;
+      setRecordingButtonState(false);
+      syncRecordingProfile();
+      $("#recordingState").textContent = saved ? "Tallennettu" : "Pysäytetty";
+      const full = session.samples.filter(s => s.received === ECT_FIELDS.length).length;
+      const count = session.samples.filter(s => !s.marker).length;
+      status.textContent = [error, saved ? `Täysiä kierroksia ${full}/${count}. Avaa tallenne ja tallenna CSV.` :
+        session.samples.length ? "Vie CSV ennen uutta mittausta." : "Ei tallennettuja näytteitä."].filter(Boolean).join(" ");
+      if (session.samples.length) {
+        const open = $("#ectOpen");
+        open.textContent = saved ? "Avaa tallenne" : "Vie CSV";
+        open.classList.remove("hidden");
+        open.onclick = async () => {
+          if (!saved) return exportSessionCsv(session);
+          await goToPage("sessions");
+          await showSession(session.id);
+        };
+      }
+      if ($("#page-sessions").classList.contains("active")) await renderSessionList();
+      toast(error || (saved ? "Engine and ECT tallennettu" : "Mittaus peruttu"));
+    }
+  })();
+  return run.done;
+}
+
+
+async function startRecording(event) {
   if (state.injectorTestRunning) return toast("Viimeistele suutintesti ennen koeajotallennusta");
-  if (!requireConnection()) return;
   if (state.recording) { await stopRecording(); return; }
+  if (!requireConnection()) return;
+  if (event?.currentTarget?.id === "dpnrRecordButton") $("#driveProfile").value = "normal";
+  if ($("#driveProfile").value === "ect") return startEngineEctRecording();
   const now = Date.now();
   state.recording = {
     id: `drive-${now}`,
@@ -2336,6 +2471,7 @@ async function startRecording() {
       : null
   };
   setRecordingButtonState(true);
+  syncRecordingProfile();
   $("#markerButton").disabled = false;
   $("#recordingState").textContent = "Käynnissä";
   updateRecordingStatus();
@@ -2346,7 +2482,7 @@ async function startRecording() {
 }
 
 async function addRecordingSample(raw, error = "") {
-  if (!state.recording) return;
+  if (!state.recording || state.ectRun) return;
   const timestamp = Date.now();
   const valueAgesMs = {};
   for (const [id, updatedAt] of Object.entries(state.updatedAt)) {
@@ -2409,6 +2545,14 @@ async function addMarker() {
   const timestamp = Date.now();
   const count = state.recording.markers.length + 1;
   const label = `Tapahtuma ${count}`;
+  if (state.ectRun) {
+    if (state.ectRun.stopping) return;
+    state.recording.markers.push({ timestamp, label });
+    state.recording.samples.push({ timestamp, marker: label, values: {}, raw: {}, offsets: {} });
+    try { await SessionStore.save(state.recording); toast(`${label} merkitty`); }
+    catch (e) { toast("Merkinnän tallennus epäonnistui. " + e.message); }
+    return;
+  }
   const valueAgesMs = Object.fromEntries(
     Object.entries(state.updatedAt)
       .filter(([, updatedAt]) => Number.isFinite(updatedAt))
@@ -2430,6 +2574,17 @@ async function addMarker() {
 }
 
 async function stopRecording(note = "") {
+  if (state.ectRun) {
+    state.ectRun.stopping = true;
+    if (note) {
+      state.ectRun.aborted = true;
+      state.recording.note = note;
+    }
+    $("#recordButton").disabled = true;
+    $("#markerButton").disabled = true;
+    $("#recordingState").textContent = "Pysäytetään";
+    return state.ectRun.done;
+  }
   if (!state.recording) return;
   clearInterval(state.recordingTimer);
   state.recordingTimer = null;
@@ -2444,6 +2599,7 @@ async function stopRecording(note = "") {
   await SessionStore.save(completed);
   await setKeepAwake(false);
   setRecordingButtonState(false);
+  syncRecordingProfile();
   $("#markerButton").disabled = true;
   $("#recordingState").textContent = "Ei käynnissä";
   $("#recordingDuration").textContent = "00:00";
@@ -2455,7 +2611,7 @@ async function stopRecording(note = "") {
 function updateRecordingStatus() {
   if (!state.recording) return;
   $("#recordingDuration").textContent = formatElapsed(Date.now() - state.recording.startedAt);
-  $("#recordingSamples").textContent = String(state.recording.samples.length);
+  $("#recordingSamples").textContent = String(state.recording.samples.length - (state.ectRun ? state.recording.markers.length : 0));
 }
 
 async function setKeepAwake(enabled) {
@@ -2474,11 +2630,15 @@ async function renderSessionList() {
   $("#sessionDetail").classList.add("hidden");
   if (!sessions.length) { root.textContent = "Ei tallennettuja ajoja"; return; }
   for (const session of sessions) {
+    const ect = session.mode === ECT_MODE;
     const item = document.createElement("button");
     item.className = "session-item";
     item.type = "button";
     const duration = (session.endedAt || session.startedAt) - session.startedAt;
-    item.innerHTML = `<div><strong>${formatDateTime(session.startedAt)}</strong><p>${formatElapsed(duration)} · ${session.samples?.length || 0} näytettä · ${session.markers?.length || 0} merkintää</p></div><span class="chevron">›</span>`;
+    if (session.id === state.recording?.id) item.disabled = true;
+    const label = ect ? "Engine and ECT · " : "";
+    const count = (session.samples?.length || 0) - (ect ? session.markers.length : 0);
+    item.innerHTML = `<div><strong>${label}${formatDateTime(session.startedAt)}</strong><p>${formatElapsed(duration)} · ${count} näytettä · ${session.markers?.length || 0} merkintää</p></div><span class="chevron">›</span>`;
     item.addEventListener("click", () => showSession(session.id));
     root.append(item);
   }
@@ -2493,22 +2653,31 @@ async function showSession(id) {
   root.classList.remove("hidden");
   const stats = calculateSessionStats(session);
   const duration = (session.endedAt || session.startedAt) - session.startedAt;
-  const availableDefs = PID_DEFINITIONS.filter(def => stats[def.id]);
+  const ect = session.mode === ECT_MODE;
+  root.classList.toggle("ect-detail", ect);
+  const availableDefs = (ect ? ECT_FIELDS : PID_DEFINITIONS).filter(def => stats[def.id]);
+  const full = ect ? session.samples.filter(s => s.received === ECT_FIELDS.length).length : 0;
+  const count = session.samples.length - (ect ? session.markers.length : 0);
   root.innerHTML = `
-    <div class="detail-header"><button id="backToSessions" class="secondary compact" type="button">← Takaisin</button><div><h3>${formatDateTime(session.startedAt)}</h3><span class="hint">${formatElapsed(duration)} · ${session.samples?.length || 0} näytettä</span></div></div>
+    ${ect ? '<h2>Engine and ECT</h2><p class="hint">Techstream-muunnokset · autovarmennus kesken</p>' : ""}
+    <div class="detail-header"><button id="backToSessions" class="secondary compact" type="button">← Takaisin</button><div><h3>${formatDateTime(session.startedAt)}</h3><span class="hint">${formatElapsed(duration)} · ${count} näytettä</span></div></div>
     <div class="stats-grid">
       <div class="stat"><span>RPM max</span><strong>${stats.rpm ? Math.round(stats.rpm.max) : "–"}</strong></div>
+      ${ect ? `<div class="stat"><span>Kaikki 9</span><strong>${full}/${count}</strong></div>
+      <div class="stat"><span>Vajaita</span><strong>${count - full}</strong></div>` : `
       <div class="stat"><span>Nopeus max</span><strong>${stats.speed ? `${Math.round(stats.speed.max)} km/h` : "–"}</strong></div>
-      <div class="stat"><span>Neste max</span><strong>${stats.coolant ? `${Math.round(stats.coolant.max)} °C` : "–"}</strong></div>
+      <div class="stat"><span>Neste max</span><strong>${stats.coolant ? `${Math.round(stats.coolant.max)} °C` : "–"}</strong></div>`}
     </div>
+    ${ect && session.recordingError ? `<p class="inline-message warning">${escapeHtml(session.recordingError)}</p>` : ""}
+    ${ect ? '<button id="exportSession" class="primary full jumbo" type="button">Tallenna CSV</button>' : ""}
     <div class="card chart-card"><div class="chart-header"><label for="savedChartMetric">Signaali</label><select id="savedChartMetric">${availableDefs.map(def => `<option value="${def.id}">${escapeHtml(def.name)}</option>`).join("")}</select></div><canvas id="savedChart" height="230"></canvas>${session.markers?.length ? `<ol class="marker-list">${session.markers.map(marker => `<li>${formatClock(marker.timestamp)} · ${escapeHtml(marker.label)}</li>`).join("")}</ol>` : ""}</div>
     <div class="card analysis-card">
       <label for="sessionNote">Oire tai havainto tekoälylle</label>
       <textarea id="sessionNote" rows="3" placeholder="Esim. tärinä ylämäessä 6. vaihteella noin 1 300 rpm">${escapeHtml(session.note || "")}</textarea>
       <p class="hint">Kuvaus tallennetaan ajon tietoihin ja liitetään analyysipyyntöön. Älä kirjoita henkilötietoja.</p>
-      <button id="shareSessionAi" class="primary full" type="button">Jaa tekoälyanalyysiin</button>
+      <button id="shareSessionAi" class="${ect ? "secondary" : "primary"} full" type="button">Jaa tekoälyanalyysiin</button>
     </div>
-    <div class="button-row"><button id="exportSession" class="secondary" type="button">Tallenna CSV</button><button id="deleteSession" class="danger" type="button">Poista…</button></div>`;
+    <div class="button-row">${ect ? "" : '<button id="exportSession" class="secondary" type="button">Tallenna CSV</button>'}<button id="deleteSession" class="danger" type="button">Poista…</button></div>`;
   $("#backToSessions").addEventListener("click", () => { root.classList.add("hidden"); $("#sessionList").classList.remove("hidden"); });
   $("#savedChartMetric").addEventListener("change", drawSavedChart);
   $("#sessionNote").addEventListener("change", async event => {
@@ -2525,8 +2694,9 @@ function drawSavedChart() {
   const session = state.selectedSession;
   const id = $("#savedChartMetric")?.value;
   if (!session || !id) return;
-  const def = PID_BY_ID[id];
-  const points = (session.samples || []).map(sample => ({
+  const def = session.mode === ECT_MODE ? ECT_FIELDS.find(d => d.id === id) : PID_BY_ID[id];
+  if (!def) return;
+  const points = session.mode === ECT_MODE ? ectChartPoints(session.samples, def) : (session.samples || []).map(sample => ({
     time: sample.timestamp,
     value: sessionMetricValue(session, sample, id)
   })).filter(point => Number.isFinite(point.value));
@@ -2541,8 +2711,12 @@ async function exportSelectedSession() {
   session.schemaVersion = Math.max(5, Number(session.schemaVersion) || 0);
   session.appVersion ||= APP_VERSION;
   await SessionStore.save(session);
+  return exportSessionCsv(session);
+}
+
+async function exportSessionCsv(session) {
   const csv = sessionToCsv(session);
-  const vehiclePrefix = /CT\s*200h|ZWA10/i.test(session.vehicle || "") ? "Lexus_CT200h_OBD" : "Lexus_IS220d_OBD";
+  const vehiclePrefix = session.mode === ECT_MODE ? "Lexus_IS220d_Engine_ECT" : /CT\s*200h|ZWA10/i.test(session.vehicle || "") ? "Lexus_CT200h_OBD" : "Lexus_IS220d_OBD";
   const filename = `${vehiclePrefix}_${new Date(session.startedAt).toISOString().replace(/[:.]/g, "-")}.csv`;
   try {
     if (nativeTransport.available() && globalThis.obd?.exportCsv) {
@@ -2819,7 +2993,19 @@ function finishFullDiagnosticUi(run) {
   };
   state.adapterCapabilities = run.summary.adapterCapabilities;
   const baseReport = buildFullDiagnosticReport(run);
-  state.fullDiagnosticReport = `${baseReport}\n\n${buildEcuSurveyTextReport(run.ecuSurvey, surveyHistory)}`;
+  const ecuSurveyReport = buildEcuSurveyTextReport(run.ecuSurvey, surveyHistory);
+  let componentReport = "";
+  if (run?.meta?.vehicleKey === VEHICLE_KEYS.IS220D) {
+    const componentCoverage = buildIs220dComponentDiagnosticCoverage(run);
+    run.componentDiagnostics = componentCoverage;
+    componentReport = buildIs220dComponentDiagnosticTextReport(componentCoverage).trim();
+    publishIs220dComponentDiagnosticCoverageToUi(componentCoverage, {
+      runId: run.meta?.reportId || "",
+      startedAt: run.startedAt,
+      endedAt: run.endedAt
+    });
+  }
+  state.fullDiagnosticReport = [baseReport, ecuSurveyReport, componentReport].filter(Boolean).join("\n\n");
   const summary = run.summary;
   const status = $("#diagnosticSummary");
   const diagnosticProbeCount = summary.toyotaProbeSummaries.length;
@@ -3980,7 +4166,7 @@ async function sendTerminalCommand() {
 function goToPage(name) {
   $$(".page").forEach(page => page.classList.toggle("active", page.id === `page-${name}`));
   $$(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.page === name));
-  if (name === "sessions") renderSessionList();
+  const pendingList = name === "sessions" ? renderSessionList() : undefined;
   if (name === "live") requestAnimationFrame(updateLiveChart);
   if (name === "dpnr") requestAnimationFrame(renderDpnrMonitor);
   if (name === "power") {
@@ -3993,6 +4179,7 @@ function goToPage(name) {
     if (state.injectorTestRun?.samples?.length) renderInjectorSample(state.injectorTestRun.samples.at(-1));
   }
   window.scrollTo({ top: 0, behavior: "instant" });
+  return pendingList;
 }
 
 function confirmAction(title, text) {
@@ -4119,6 +4306,7 @@ function attachEvents() {
   $("#dpnrToggleLiveButton").addEventListener("click", () => state.liveActive ? stopLive() : startLive());
   $("#liveChartMetric").addEventListener("change", updateLiveChart);
   $("#dpnrChartMetric").addEventListener("change", updateDpnrChart);
+  $("#driveProfile").addEventListener("change", syncRecordingProfile);
   $("#recordButton").addEventListener("click", startRecording);
   $("#dpnrRecordButton").addEventListener("click", startRecording);
   $("#markerButton").addEventListener("click", addMarker);
@@ -4158,15 +4346,191 @@ function attachEvents() {
   });
 }
 
+async function captureTechstreamDataListResearchCandidate(candidate = {}) {
+  const command = String(candidate?.command || "").replace(/\s+/g, "").toUpperCase();
+  if (
+    command !== "21AD" ||
+    state.vehicleKey !== VEHICLE_KEYS.IS220D ||
+    !state.connected ||
+    !state.ecuConnected ||
+    state.quicklynks ||
+    state.liveActive ||
+    Boolean(state.recording) ||
+    state.diagnosticRunning ||
+    state.injectorTestRunning ||
+    !state.client?.runReadOnlyEcuTransaction
+  ) {
+    throw new Error("21AD-tutkimuskoe vaatii vapaan IS220d-moottori-ECU:n ASCII ELM/vLinker -yhteyden.");
+  }
+
+  const transaction = await state.client.runReadOnlyEcuTransaction({
+    requestHeader: candidate.requestHeader || "7E0",
+    responseHeader: candidate.responseHeader || "7E8",
+    setupCommands: ["ATSP6", "ATCAF1", "ATCFC1", "ATAL", "ATH0", "ATS0", "ATSTFF"],
+    requests: [{
+      command,
+      service: 0x21,
+      timeoutMs: 8000
+    }],
+    continueOnReadError: true,
+    allowResearchReadOnly: true,
+    label: "Techstream Data List · 21AD raakakandidaatti",
+    profileKey: VEHICLE_KEYS.IS220D
+  });
+  const response = transaction.responses[0] || {};
+  return {
+    raw: response.raw || "",
+    error: response.error || "",
+    responseClass: response.responseClass || "",
+    researchReadOnly: transaction.researchReadOnly === true && response.researchReadOnly === true,
+    transactionId: transaction.transactionId || response.transactionId || ""
+  };
+}
+
+async function captureFreshDpnrPressureTestSample(phase = {}) {
+  if (
+    state.vehicleKey !== VEHICLE_KEYS.IS220D ||
+    !state.connected ||
+    !state.ecuConnected ||
+    state.quicklynks ||
+    !state.client?.runReadOnlyEcuTransaction
+  ) {
+    throw new Error("DPNR-testi vaatii yhdistetyn IS220d-moottori-ECU:n ASCII ELM/vLinker -yhteydellä.");
+  }
+
+  const probe = getVehicleReadDataProbes(VEHICLE_KEYS.IS220D, { liveOnly: true })
+    .find(candidate => candidate.command === "217E");
+  if (!probe?.rawCommand) throw new Error("IS220d 217E -paine-eroprofiili puuttuu.");
+
+  const attempt = async queryForm => {
+    const rawSingleFrame = queryForm === "raw-single-frame";
+    try {
+      const transaction = await state.client.runReadOnlyEcuTransaction({
+        requestHeader: probe.requestHeader,
+        responseHeader: rawSingleFrame ? probe.responseHeader : "",
+        setupCommands: rawSingleFrame
+          ? ["ATSP6", "ATCAF0", "ATCFC0", "ATAL", "ATH1", "ATS1", "ATSTFF"]
+          : ["ATSP6", "ATCAF1", "ATCFC1", "ATAL", "ATH0", "ATS0", "ATSTFF"],
+        requests: [{
+          command: rawSingleFrame ? probe.rawCommand : probe.command,
+          service: probe.service,
+          timeoutMs: rawSingleFrame ? 9000 : 7000
+        }],
+        continueOnReadError: true,
+        label: `DPNR-paine-erotesti · ${queryForm}`,
+        profileKey: VEHICLE_KEYS.IS220D
+      });
+      const response = transaction.responses[0] || null;
+      const decoded = response && !response.error
+        ? decodeToyotaReadDataResponse(response.raw, probe.identifier, VEHICLE_KEYS.IS220D)
+        : null;
+      return { queryForm, transaction, response, decoded, error: response?.error || "" };
+    } catch (error) {
+      return {
+        queryForm,
+        transaction: null,
+        response: { raw: error?.raw || error?.partialRaw || "", error: error?.message || String(error) },
+        decoded: null,
+        error: error?.message || String(error)
+      };
+    }
+  };
+
+  const formatted = await attempt("formatted");
+  let rawFallback = null;
+  let selected = formatted;
+
+  if (!formatted.decoded?.complete) {
+    try {
+      rawFallback = await attempt("raw-single-frame");
+      if (rawFallback.decoded?.complete) selected = rawFallback;
+    } finally {
+      // The raw fallback changes ELM framing only temporarily. Restore the
+      // normal live-data framing before any later Mode 01 or Toyota request.
+      for (const command of ["ATCAF1", "ATCFC1", "ATH0", "ATS0", "ATAT1", "ATST32", "ATSH7E0"]) {
+        try { await state.client.command(command, 3500); } catch {}
+      }
+    }
+  }
+
+  if (!selected.decoded?.complete) {
+    const describe = result => {
+      const raw = String(result?.response?.raw || "").replace(/\s+/g, " ").trim();
+      return result?.error || raw || "ei positiivista vastausta";
+    };
+    throw new Error(
+      `Toyota 217E ei palauttanut kelvollista 617E-paine-erovastausta. Muotoiltu: ${describe(formatted)}. Raaka ISO-TP: ${describe(rawFallback)}.`
+    );
+  }
+
+  const pressureKpa = Number(selected.decoded.values?.dpnrDifferentialPressureKpa);
+  if (!Number.isFinite(pressureKpa)) throw new Error("617E-vastaus saatiin, mutta paine-eroa ei voitu purkaa.");
+
+  const timestamp = Date.now();
+  const pressureDef = PID_BY_ID.dpnrDifferentialPressure;
+  if (pressureDef) {
+    applyMetricResult(pressureDef, {
+      value: pressureKpa,
+      raw: selected.response.raw,
+      updatedAt: timestamp,
+      source: `Toyota 217E · DPNR-testi · ${selected.queryForm}`
+    }, {});
+  }
+
+  let rpm = NaN;
+  let rpmUpdatedAt = NaN;
+  try {
+    const rpmRaw = await state.client.command("010C", 3500);
+    rpm = Number(decodePidResponse("rpm", rpmRaw));
+    if (Number.isFinite(rpm)) {
+      rpmUpdatedAt = Date.now();
+      const rpmDef = PID_BY_ID.rpm;
+      if (rpmDef) applyMetricResult(rpmDef, { value: rpm, raw: rpmRaw, updatedAt: rpmUpdatedAt, source: "Mode 01 0C · DPNR-testi" }, {});
+    }
+  } catch (error) {
+    // KOEO can still be measured from a fresh 617E even if Mode 01 RPM is
+    // unavailable with the engine stopped. Running-engine phases require RPM
+    // in collectDpnrTestPhase and therefore remain fail-closed.
+    if (phase?.id !== "koeo") {
+      appendElmDiagnosticLine(`${formatClock(Date.now())} DPNR RPM ei saatavilla · ${error?.message || error}`);
+    }
+  }
+
+  const coolantUpdatedAt = Number(state.updatedAt.coolant);
+  const coolantC = Number.isFinite(coolantUpdatedAt) && Date.now() - coolantUpdatedAt <= 15000
+    ? Number(state.values.coolant)
+    : NaN;
+
+  return {
+    timestamp,
+    pressureKpa,
+    rpm,
+    rpmUpdatedAt,
+    coolantC,
+    raw217e: selected.response.raw,
+    queryForm: selected.queryForm,
+    transactionId: selected.transaction?.transactionId || ""
+  };
+}
+
 async function init() {
+  initEctPanel();
+  configureTechstreamDataListResearch({
+    available: () => state.vehicleKey === VEHICLE_KEYS.IS220D && state.connected &&
+      state.ecuConnected && !state.quicklynks && !state.liveActive && !state.recording &&
+      !state.diagnosticRunning && !state.injectorTestRunning,
+    capture: captureTechstreamDataListResearchCandidate
+  });
   configureDpnrTestLive({
     available: () => state.vehicleKey === VEHICLE_KEYS.IS220D && state.connected &&
-      state.ecuConnected && !state.quicklynks && !state.diagnosticRunning &&
+      state.ecuConnected && !state.quicklynks && !state.diagnosticRunning && !state.ectRun &&
       !state.injectorTestRunning && document.visibilityState !== "hidden" &&
       $("#page-dpnr")?.classList.contains("active"),
     running: () => state.liveActive,
     session: () => state.liveRunId,
-    start: () => { if (!state.liveActive) void startLive(); },
+    start: () => {},
+    prepare: async () => { if (state.liveActive) await stopLive(); },
+    capture: captureFreshDpnrPressureTestSample,
     read: () => ({
       timestamp: state.updatedAt.dpnrDifferentialPressure,
       pressureKpa: state.values.dpnrDifferentialPressure,
