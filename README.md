@@ -6,6 +6,21 @@ delivery, read [the release workflow](docs/VERSIONING.md) and the shared
 The latest registered source commit is the delivered baseline; `main` and old
 branch names may lag behind it.
 
+## IS220d · Engine and ECT
+
+Yhdistä vLinker MC/MC+ tai ASCII-ELM327-lukija autoon. Valitse **Lisää → Koeajo**
+ja tallennustavaksi **Engine and ECT · 9 arvoa**. Lopeta muu live-luku ensin.
+Paina **Aloita 9 arvon tallennus**. Flex tarkistaa kalibroinnin ja näyttää, kuinka
+monta arvoa se sai viime kierroksella. **Merkitse tapahtuma** lisää aikaleiman
+ilman uusia mittausarvoja.
+
+Valitse **Lopeta tallennus → Avaa tallenne → Tallenna CSV**. Tallenne löytyy
+myös kohdasta **Lisää → Ajot**. Yksi mittausrivi sisältää kuuden peräkkäisen
+lukupyynnön arvot. Tarkista täydet kierrokset ennen paineiden vertailua.
+Tyhjä solu tarkoittaa puuttuvaa mittausta. Muunnokset on tarkistettu
+Techstream-tallenteilla. Suora lukuyhteys autoon odottaa kenttävarmennusta.
+[Pyynnöt, yksiköt ja tallennusmuoto](docs/PROTOCOL.md#engine-and-ect).
+
 ## Feature history
 
 Flex 0.8.1 yhdistää samaan kenttätestiversioon kolmen ajon ECU Surveyn,

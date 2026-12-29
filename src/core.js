@@ -1,3 +1,4 @@
+import { ECT_MODE, ECT_FIELDS, collectEngineEct, engineEctCsv } from "./engine-ect.js";
 import {
   classifyAdapterDevice,
   summarizeAdapterCapabilities,
@@ -3119,6 +3120,7 @@ export class Elm327Client {
   }
 
   enqueue(task) {
+    if (this.engineEctActive) return Promise.reject(new Error("Lopeta Engine and ECT -tallennus ensin"));
     const next = this.queue.catch(() => {}).then(task);
     this.queue = next.catch(() => {});
     return next;
@@ -3329,6 +3331,30 @@ export class Elm327Client {
     this.toyotaLiveMetricIds.clear();
     this.toyotaResponseCache.clear();
     await this.transport.disconnect();
+  }
+
+  async recordEngineEct({ stopped, aborted = () => false, onReady, onSample }) {
+    const available = () => this.vehicleKey === VEHICLE_KEYS.IS220D && this.connected && this.ecuConnected &&
+      this.transport instanceof NativeElmTransport && !this.binaryQuicklynks;
+    if (!available() || this.engineEctActive || typeof stopped !== "function" || typeof onSample !== "function")
+      throw new Error("Valitse IS220d ja yhdistä moottorinohjaimeen vLinkerillä tai ASCII-ELM327-lukijalla.");
+    const id = "ECT-" + (++this.ecuTransactionSequence);
+    const job = this.enqueue(() => {
+      if (!available() || stopped() || aborted()) return;
+      return collectEngineEct({
+        send: (cmd, timeout) => this.transmitQueuedCommand(cmd, timeout, id),
+        stopped: () => !available() || aborted() || stopped(),
+        aborted: () => !available() || aborted(),
+        onSample, onReady, pause: this.wait
+      });
+    });
+    this.engineEctActive = true;
+    try { await job; }
+    finally {
+      this.engineEctActive = false;
+      this.pidResponseCache.clear();
+      this.toyotaResponseCache.clear();
+    }
   }
 
   async transmitQueuedCommand(cmd, timeout = 2500, transactionId = "") {
@@ -3835,6 +3861,7 @@ export function sessionMetricAgeMs(session, sample, id) {
 }
 
 export function sessionToCsv(session) {
+  if (session.mode === ECT_MODE) return engineEctCsv(session);
   const definitions = PID_DEFINITIONS.filter(def =>
     session.samples?.some(sample => sessionMetricValue(session, sample, def.id) != null)
   );
@@ -4061,7 +4088,7 @@ export function sessionToQuicklynksResearchCsv(session) {
 
 export function calculateSessionStats(session) {
   const result = {};
-  for (const def of PID_DEFINITIONS) {
+  for (const def of session.mode === ECT_MODE ? ECT_FIELDS : PID_DEFINITIONS) {
     const values = (session.samples || []).map(sample => sessionMetricValue(session, sample, def.id)).filter(Number.isFinite);
     if (!values.length) continue;
     result[def.id] = {
@@ -4074,6 +4101,11 @@ export function calculateSessionStats(session) {
 }
 
 export function buildAiAnalysisPrompt(session) {
+  if (session.mode === ECT_MODE) return [
+    "Analysoi Lexus IS220d:n Engine and ECT -koeajoloki. Vertaa rail-painetta ja imusarjapainetta niiden tavoitteisiin sekä SCV-virran pyyntöön, ilmamassaan ja polkimen asentoon.",
+    "Yksi rivi on yksi peräkkäisten lukujen kierros. Tarkista viiveet, puuttuvat kentät, tapahtumamerkit ja raakatiedot. SCV-arvo on ohjauspyyntö. Techstream-muunnokset odottavat autovarmennusta.",
+    session.note || ""
+  ].join("\n");
   const samples = session.samples || [];
   const ctSession = session.vehicleKey === VEHICLE_KEYS.CT200H || /CT\s*200h|ZWA10/i.test(session.vehicle || "");
   const available = PID_DEFINITIONS.filter(def =>

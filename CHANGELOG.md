@@ -1,5 +1,13 @@
 # Muutoshistoria
 
+## 0.9.11 · Engine and ECT · IS220d
+
+- Koeajon erillinen yhdeksän arvon tallennustapa ja yhden tiedoston CSV-vienti.
+- Jokainen lukukierros sisältää omat aikaleimat, raakatiedot ja puuttuvien
+  mittausten syyt. Oireen voi merkitä tapahtumapainikkeella.
+- Tallennetuissa ajoissa näkyvät täydet ja vajaat kierrokset sekä signaalikohtaiset
+  kuvaajat. Techstream-muunnokset odottavat suoran autoyhteyden varmennusta.
+
 ## 0.9.3 · Yhtenäinen versiointi ja julkaisulukko
 
 - Versio tulee vain package.json-tiedostosta APK:hon, näkyvään käyttöliittymään

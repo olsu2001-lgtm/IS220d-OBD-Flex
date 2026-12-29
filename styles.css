@@ -679,3 +679,27 @@ dialog p { color: var(--muted); font-size: 13px; line-height: 1.5; }
   .dpnr-context, .dpnr-grid { grid-template-columns: repeat(4,1fr); }
   .bottom-nav { right: 50%; left: auto; width: 680px; transform: translateX(50%); border-right: 1px solid var(--line); border-left: 1px solid var(--line); }
 }
+
+/* Koeajo – opt-in Engine and ECT capture */
+#driveProfile { min-height: 48px; }
+#ectInfo p { margin: 8px 0 0; }
+#ectStatus { font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+#ectOpen { margin-top: 12px; min-height: 44px; }
+.ect-head, #ectFields div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.ect-head { flex-wrap: wrap; }
+.ect-head h3, #ectFields { margin: 0; }
+#ectCycle, #ectFields small, #ectFields dt span { color: var(--muted); font-size: 12px; }
+#ectFields { margin-top: 12px; }
+#ectFields div { padding: 10px 0; border-top: 1px solid var(--line); }
+#ectFields dt { min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+#ectFields dt span { display: block; margin-top: 2px; }
+#ectFields dd { margin: 0; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#ectResults summary { min-height: 48px; line-height: 48px; font-weight: 650; }
+#ectErrors { overflow-wrap: anywhere; }
+#page-drive .recording-card { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, .9fr); }
+#page-drive .recording-card strong { overflow-wrap: anywhere; }
+.ect-detail h2 + .hint, #ectResults .hint { margin-top: 6px; }
+.ect-detail .chart-header { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.ect-detail .chart-header select, .ect-detail .detail-header button { min-height: 44px; }
+.ect-detail .chart-header select { width: 100%; font-size: 14px; }
+.ect-detail .stat strong { overflow-wrap: anywhere; }
