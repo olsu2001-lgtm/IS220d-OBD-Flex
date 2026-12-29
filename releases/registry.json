@@ -186,6 +186,27 @@
       "buildInfoSha256": "4f3abac9e0341f9e8d333e7b98e318ce801a414d088e5027efe5e289bed807f4",
       "registeredAt": "2026-09-27T18:47:20.532Z",
       "buildRunUrl": "https://github.com/olsu2001-lgtm/IS220d-OBD-Flex/actions/runs/36341908055"
+    },
+    {
+      "versionName": "0.9.11",
+      "versionCode": 911,
+      "packageId": "fi.oliver.is220dobd",
+      "gitSha": "bd0f303755091bd692a2d5e37040680fd12dd2ea",
+      "artifacts": [
+        {
+          "file": "Lexus_OBD-Flex-0.9.11-debug.apk",
+          "bytes": 817928,
+          "sha256": "4d6d83215dd089dd7299fac9d273f5eb57dc4669637da2f5589e7ca19d737dab"
+        },
+        {
+          "file": "Lexus_OBD-Flex-0.9.11-release.apk",
+          "bytes": 756488,
+          "sha256": "bb3666b9358e9286edaed030cec097fac5beff069b3cda1a7286d83bcaa99166"
+        }
+      ],
+      "buildInfoSha256": "4969152633e10f8b7fe94c088b401d91496f40630f94f4a0dabd2ab9d02943d1",
+      "registeredAt": "2026-12-29T16:22:32.821Z",
+      "buildRunUrl": "https://github.com/olsu2001-lgtm/IS220d-OBD-Flex/actions/runs/52562701782"
     }
   ]
 }
